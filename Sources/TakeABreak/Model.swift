@@ -18,6 +18,7 @@ final class Model: NSObject, ObservableObject, NSWindowDelegate {
     private var settingsWindow: NSWindow?
     private var panel: ReminderPanel?
     private var previewOpen = false
+    private var closedWarningDeadline: TimeInterval?
     private var now: Double { ProcessInfo.processInfo.systemUptime }
     @Published private(set) var timing: TimingSettings
 
@@ -184,8 +185,11 @@ final class Model: NSObject, ObservableObject, NSWindowDelegate {
         timer = nil
         if !desktopAvailable { cycle.leave() }
         if case .warning(let deadline) = cycle.phase {
-            showReminder(deadline: deadline, preview: false)
-        } else { hidePanel() }
+            if closedWarningDeadline != deadline { showReminder(deadline: deadline, preview: false) }
+        } else {
+            closedWarningDeadline = nil
+            hidePanel()
+        }
 
         if cycle.phase == .requestingLock {
             Task {
@@ -203,7 +207,8 @@ final class Model: NSObject, ObservableObject, NSWindowDelegate {
             let t = Timer(timeInterval: max(0.001, deadline - now), repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self, token == self.generation else { return }
-                    if case .warning = self.cycle.phase, self.panel?.isVisible != true {
+                    if case .warning(let end) = self.cycle.phase, self.panel?.isVisible != true,
+                       self.closedWarningDeadline != end {
                         self.cycle.start(at: self.now)
                     } else { self.cycle.tick(at: self.now) }
                     self.reconcile()
@@ -239,10 +244,20 @@ final class Model: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        if notification.object as? NSWindow === settingsWindow { settingsWindow = nil }
+        guard let window = notification.object as? NSWindow else { return }
+        if window === settingsWindow { settingsWindow = nil }
+        if window === panel {
+            if !previewOpen, case .warning(let deadline) = cycle.phase {
+                closedWarningDeadline = deadline
+            }
+            hidePanel()
+        }
     }
 
     func focusReminder() {
+        if panel == nil, case .warning(let deadline) = cycle.phase {
+            showReminder(deadline: deadline, preview: false)
+        }
         panel?.makeKeyAndOrderFront(nil)
     }
 
@@ -260,13 +275,18 @@ final class Model: NSObject, ObservableObject, NSWindowDelegate {
     private func showReminder(deadline: Double, preview: Bool) {
         hidePanel()
         previewOpen = preview
-        let reminder = ReminderPanel(deadline: deadline, preview: preview, snoozeSeconds: Int(cycle.snoozeDuration)) { [weak self] rest in
+        let reminder = ReminderPanel(deadline: deadline, preview: preview, snoozeSeconds: Int(cycle.snoozeDuration)) { [weak self] action in
             guard let self else { return }
             if preview { self.hidePanel(); return }
             guard case .warning = self.cycle.phase else { return }
-            if rest { self.cycle.restNow() } else { self.cycle.snooze() }
+            switch action {
+            case .dismiss: return // Only the preview view sends this action.
+            case .snooze: self.cycle.snooze()
+            case .rest: self.cycle.restNow()
+            }
             self.reconcile()
         }
+        reminder.delegate = self
         panel = reminder
         reminder.present()
     }

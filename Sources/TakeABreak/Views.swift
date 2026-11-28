@@ -141,12 +141,16 @@ struct SettingsView: View {
     }
 }
 
+enum ReminderAction {
+    case dismiss, snooze, rest
+}
+
 struct ReminderView: View {
     @Environment(\.colorScheme) private var colorScheme
     let deadline: Double
     let preview: Bool
     var snoozeSeconds: Int = 300
-    let action: (Bool) -> Void
+    let action: (ReminderAction) -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 12) {
@@ -167,10 +171,11 @@ struct ReminderView: View {
             }
             HStack {
                 Spacer()
-                if preview { Button("结束预览") { action(false) } }
-                else {
-                    Button("稍后 \(TimingSettings.minutesText(seconds: snoozeSeconds)) 分钟") { action(false) }
-                    Button("现在休息") { action(true) }.buttonStyle(.borderedProminent)
+                if preview {
+                    Button("结束预览") { action(.dismiss) }
+                } else {
+                    Button("稍后 \(TimingSettings.minutesText(seconds: snoozeSeconds)) 分钟") { action(.snooze) }
+                    Button("现在休息") { action(.rest) }.buttonStyle(.borderedProminent)
                 }
             }.padding(.top, 18)
         }.padding(18).frame(width: 320)
@@ -178,17 +183,24 @@ struct ReminderView: View {
     }
 }
 
+private final class ReminderHost: NSHostingView<ReminderView> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 final class ReminderPanel: NSPanel {
     private var previewTimer: Timer?
     override var canBecomeKey: Bool { true }
-    init(deadline: Double, preview: Bool, snoozeSeconds: Int, action: @escaping (Bool) -> Void) {
-        let view = NSHostingView(rootView: ReminderView(deadline: deadline, preview: preview, snoozeSeconds: snoozeSeconds, action: action))
+    init(deadline: Double, preview: Bool, snoozeSeconds: Int, action: @escaping (ReminderAction) -> Void) {
+        let view = ReminderHost(rootView: ReminderView(deadline: deadline, preview: preview, snoozeSeconds: snoozeSeconds, action: action))
         super.init(contentRect: NSRect(origin: .zero, size: view.fittingSize),
-                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+                   styleMask: [.titled, .closable, .nonactivatingPanel], backing: .buffered, defer: false)
         contentView = view
-        setAccessibilityLabel(preview ? "休息提醒预览" : "休息提醒")
-        isOpaque = false
-        backgroundColor = .clear
+        title = preview ? "休息提醒预览" : "休息提醒"
+        setAccessibilityLabel(title)
+        isReleasedWhenClosed = false
+        standardWindowButton(.miniaturizeButton)?.isHidden = true
+        standardWindowButton(.zoomButton)?.isHidden = true
+        standardWindowButton(.closeButton)?.toolTip = preview ? "关闭预览" : "关闭窗口，仍按原定时间锁屏"
         hasShadow = true
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = true
@@ -196,7 +208,7 @@ final class ReminderPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         if preview {
             previewTimer = Timer.scheduledTimer(withTimeInterval: max(1, deadline - ProcessInfo.processInfo.systemUptime),
-                                                repeats: false) { _ in action(false) }
+                                                repeats: false) { _ in action(.dismiss) }
         }
     }
     deinit { previewTimer?.invalidate() }
